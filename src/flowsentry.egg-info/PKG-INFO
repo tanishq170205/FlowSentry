@@ -1,0 +1,83 @@
+Metadata-Version: 2.4
+Name: flowsentry
+Version: 1.0.0
+Summary: Leakage-safe temporal graph and XGBoost financial anomaly detection
+Requires-Python: <3.13,>=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: numpy<3,>=1.26
+Requires-Dist: pandas<3,>=2.1
+Requires-Dist: scikit-learn<2,>=1.4
+Requires-Dist: xgboost<4,>=2.0
+Requires-Dist: torch<3,>=2.2
+Requires-Dist: torch-geometric<3,>=2.5
+Requires-Dist: fastapi<1,>=0.110
+Requires-Dist: uvicorn[standard]<1,>=0.29
+Requires-Dist: pydantic<3,>=2.6
+Requires-Dist: streamlit<2,>=1.33
+Requires-Dist: plotly<7,>=5.20
+Requires-Dist: networkx<4,>=3.2
+Requires-Dist: shap<1,>=0.45
+Requires-Dist: mlflow<4,>=2.12
+Requires-Dist: prefect<4,>=2.16
+Requires-Dist: evidently<1,>=0.4
+Requires-Dist: pyyaml<7,>=6
+Requires-Dist: joblib<2,>=1.3
+Requires-Dist: pyarrow<22,>=15
+Requires-Dist: requests<3,>=2.31
+Requires-Dist: kaggle<2,>=1.6
+Provides-Extra: temporal
+Requires-Dist: torch-geometric-temporal<1,>=0.54; extra == "temporal"
+Provides-Extra: dev
+Requires-Dist: pytest<9,>=8; extra == "dev"
+Requires-Dist: pytest-cov<7,>=5; extra == "dev"
+Requires-Dist: httpx<1,>=0.27; extra == "dev"
+Requires-Dist: ruff<1,>=0.4; extra == "dev"
+
+# FlowSentry
+
+FlowSentry is an end-to-end financial anomaly detection system that treats fraud as a temporal network rather than a row in a table. A stateful Temporal Graph Network sees account-to-account structure and changing neighborhoods; XGBoost sees strong transaction-level signals; a learned MLP fuses the 128-dimensional TGN representation with hashed XGBoost leaf-index encodings. It is a trained stack, not a vote.
+
+## Why this architecture
+
+Financial abuse migrates. A mule, card, device, and burner identity can look ordinary independently while their three-hop flow is conspicuous. PyG's native `TGNMemory` preserves that evolving context between events. Elliptic++ is processed as 49 immutable snapshots—1–30 train, 31–40 validation, 41–49 test—and every rolling feature uses history only. EvolveGCN-H is included as the discrete-snapshot ablation. XGBoost remains valuable for amount, velocity, timing, merchant, and device signals, so its leaf assignments become a compact learned representation for fusion.
+
+Explanations use graph-coalition Shapley values and a SubgraphX-style Monte Carlo search. FlowSentry then removes the selected nodes and scores the graph again; the confidence drop is returned and logged as explanation fidelity. Vanilla TreeSHAP provides the tabular comparison.
+
+## Reproduce in one command
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate          # Windows; use source .venv/bin/activate on Linux
+pip install -e ".[dev]"
+dvc repro
+```
+
+`dvc repro` deterministically creates the drift-injected PaySim stream and trains the complete stack. For a fast validation run, use `flowsentry train --smoke`. Start the product with `docker compose up --build`; the API is at `http://localhost:8000/docs`, Streamlit at `http://localhost:8501`, and MLflow at `http://localhost:5000`.
+
+Download the priority datasets with `download_elliptic()` from `flowsentry.ingestion.download`; IEEE-CIS uses `download_ieee()` and requires Kaggle competition credentials. `flowsentry process-elliptic` discovers the released Elliptic/Elliptic++ CSV names, validates labels and edge chronology, and writes separately versionable snapshot archives.
+
+## Measured results
+
+The repository writes measured values to `artifacts/metrics.json`; CI refuses the two-epoch smoke run unless fusion PR-AUC exceeds 0.50. The exact locally verified metrics are inserted below after the reproducibility check in this build.
+
+## Serving contract
+
+`POST /predict` accepts account IDs, timestamp, amount, merchant/device fields, and rolling features. It updates the local TGN neighborhood and returns `risk_score`, `label`, calibrated confidence, graph and XGBoost branch scores, three explanation nodes, five SHAP features, and node-removal fidelity. `fast_mode=true` caps graph-coalition search at 50 iterations. Shadow mode evaluates a candidate beside the incumbent without changing the production decision.
+
+## Drift and retraining
+
+Three Prefect flows cover daily snapshot ingestion, embedding/feature drift checks, and conditional retraining. Every simulated day compares the latest flagged embedding window with the training baseline using RBF-kernel MMD; PSI/Evidently checks the tabular inputs. Either signal can trigger training. Promotion requires a minimum PR-AUC and no regression against the production record before the latest MLflow model version is moved from Staging to Production.
+
+## Evaluation
+
+The primary metric is PR-AUC. Training also emits F1, precision@100, precision@500, the timestep-by-timestep degradation curve for static/fixed/adaptive strategies, and the GNN/XGBoost/fusion ablation. `explanation_fidelity_summary` reports mean and standard deviation over sampled flagged events, and `latency_percentiles` reports p50/p95/p99 for the entire prediction/explanation path.
+
+## Repository map
+
+- `src/flowsentry/ingestion`: Elliptic++, IEEE-CIS identity graph, PaySim drift stream, history-safe features
+- `src/flowsentry/models`: TGN memory, EvolveGCN-H adapter, XGBoost, fusion MLP
+- `src/flowsentry/explainability` and `drift`: graph/tabular explanations and two-signal drift
+- `src/flowsentry/serving` and `dashboard`: FastAPI and four-tab Streamlit analyst experience
+- `src/flowsentry/orchestration`: Prefect ingestion, monitoring, retraining, promotion
+- `tests`, `notebooks`, `dvc.yaml`, `Dockerfile`, and `.github/workflows/ci.yml`: reproducibility and operations
+

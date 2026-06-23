@@ -1,0 +1,32 @@
+data:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  feedback_dir: data/feedback
+  seed: 42
+  train_steps: [1, 30]
+  val_steps: [31, 40]
+  test_steps: [41, 49]
+model:
+  embedding_dim: 128
+  memory_dim: 128
+  time_dim: 32
+  message_dim: 8
+  dropout: 0.3
+  epochs: 20
+  batch_size: 512
+  learning_rate: 0.001
+  patience: 4
+  fast_explanation_iterations: 50
+  full_explanation_iterations: 300
+drift:
+  mmd_threshold: 0.08
+  gamma: null
+  min_flagged_samples: 30
+  reference_size: 1000
+risk_threshold: 0.5
+precision_target: 0.9
+shadow_mode: false
+artifacts_dir: artifacts
+mlflow_uri: mlruns
+experiment_name: flowsentry
+

@@ -1,0 +1,2 @@
+[console_scripts]
+flowsentry = flowsentry.cli:main

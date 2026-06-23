@@ -1,0 +1,18 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["./artifacts:/app/artifacts", "./data:/app/data"]
+    environment: ["FLOWSENTRY_CONFIG=/app/config.yaml"]
+  dashboard:
+    build: .
+    command: ["streamlit", "run", "dashboard/app.py", "--server.address=0.0.0.0"]
+    ports: ["8501:8501"]
+    volumes: ["./artifacts:/app/artifacts", "./data:/app/data"]
+    depends_on: [api]
+  mlflow:
+    build: .
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:////app/mlflow.db", "--default-artifact-root", "/app/mlruns"]
+    ports: ["5000:5000"]
+    volumes: ["./mlruns:/app/mlruns"]
+

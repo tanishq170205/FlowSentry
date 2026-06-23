@@ -1,0 +1,19 @@
+stages:
+  simulate:
+    cmd: flowsentry simulate --rows 20000 --output data/raw/paysim/paysim.csv
+    deps:
+      - src/flowsentry/ingestion/paysim.py
+    outs:
+      - data/raw/paysim/paysim.csv
+  train:
+    cmd: flowsentry train
+    deps:
+      - data/raw/paysim/paysim.csv
+      - src/flowsentry
+      - config.yaml
+    outs:
+      - artifacts
+    metrics:
+      - artifacts/metrics.json:
+          cache: false
+

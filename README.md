@@ -1,79 +1,215 @@
 # FlowSentry
 
-FlowSentry is a temporal graph fraud detection system for the kind of abuse that hides in relationships rather than in single rows. Fraud happens in networks: accounts, cards, devices, addresses, merchants, and mule chains can each look ordinary while their evolving neighborhood is suspicious. FlowSentry combines a Temporal Graph Network for event order and graph memory with an XGBoost branch for strong tabular signals, then fuses both views into one risk score. The key design insight is simple: do not force graph structure and transaction features to compete when they explain different parts of the fraud surface.
+> Temporal graph fraud detection -- catching abuse that hides in relationships, not rows.
+
+FlowSentry is a fraud detection system for transactions that are suspicious because of the network around them. A single account, wallet, card, or merchant can look normal by itself while its changing neighborhood shows coordinated abuse. FlowSentry combines a Temporal Graph Network for event order and graph memory with an XGBoost branch for strong transaction features, then fuses both into one risk score. The key design insight is that graph structure and tabular transaction behavior explain different parts of fraud, so the system keeps both views instead of forcing one model to do everything.
+
+## Architecture
+
+```text
+Raw transaction events
+        |
+        +--> TGN branch
+        |       Temporal Graph Network
+        |       - remembers account and counterparty state over time
+        |       - preserves transaction order as edges arrive
+        |
+        +--> XGBoost branch
+                Gradient-boosted trees
+                - amount, velocity, hour, device, merchant features
+                - leaf-index embeddings passed to the fusion model
+
+TGN embedding + XGBoost leaf embedding
+        |
+        v
+Fusion MLP
+        |
+        v
+Final fraud risk score
+```
 
 ## Why each architectural decision was made
 
-TGN over static GCN: FlowSentry uses a Temporal Graph Network because payment graphs are event streams, not frozen adjacency matrices. A static GCN can summarize who is connected to whom, but it does not preserve the order in which suspicious behavior emerges. TGN memory lets the model carry forward account and counterparty state as transactions arrive, which matches the operational reality of fraud monitoring and preserves the immutable 1-30 train, 31-40 validation, and 41-49 test split.
+| Decision | Alternative considered | Why FlowSentry uses it |
+|---|---|---|
+| TGN over static GCN | Static GCN | Payment and crypto graphs are event streams, not frozen matrices. TGN memory preserves the order in which suspicious behavior emerges and supports the fixed temporal split: timesteps 1-30 train, 31-40 validation, 41-49 test. |
+| XGBoost fusion over pure GNN | Pure GNN | Fraud data has high-signal tabular features such as amount, velocity, device, merchant, and timing. XGBoost handles those cuts well, while the TGN handles graph context. Fusion keeps both strengths. |
+| SubgraphX over GradCAM | GradCAM | FlowSentry needs graph-native explanations. SubgraphX identifies which neighboring nodes and edges drove a decision, then fidelity is checked by removing that subgraph and measuring confidence drop. |
+| Prefect over Airflow | Airflow | Prefect keeps ingestion, drift checks, and conditional retraining as Python functions with retries. That is easier to understand and run locally than a YAML-heavy scheduler setup. |
+| Streamlit over Grafana | Grafana | The dashboard is an analyst-facing app with predictions, explanations, flagged transactions, model metrics, and feedback. Streamlit fits that product surface better than a PromQL-style metrics dashboard. |
 
-XGBoost fusion over pure GNN: A pure GNN is attractive, but fraud data usually contains high-value tabular signal in amount, velocity, hour, device, merchant, and engineered history features. XGBoost is excellent at those non-linear tabular cuts. FlowSentry keeps the tree model as a first-class branch and fuses its leaf-index embeddings with TGN embeddings, giving the final ensemble both graph memory and transaction-level precision.
+## Results
 
-SubgraphX over GradCAM: GradCAM-style methods are useful for dense feature maps, but FlowSentry needs graph-native attribution. SubgraphX asks which neighboring nodes and edges are responsible for a decision, then FlowSentry checks explanation fidelity by removing the selected subgraph and measuring confidence drop. That produces node-level evidence an analyst can inspect, not only a ranked list of input columns.
+These numbers are read from the current local artifacts:
 
-Prefect over Airflow: The project uses Prefect because the orchestration stays Python-native and close to the model code. Daily ingestion, drift detection, and conditional retraining can be expressed as normal Python functions with retries and flow metadata, without a YAML-heavy deployment layer. For this portfolio-scale system, that keeps the operational story visible instead of burying it in scheduler ceremony.
+- `artifacts/metrics.json`
+- `artifacts/operational_metrics.json`
 
-Streamlit over Grafana: Grafana is excellent when the main job is dashboarding time-series metrics through PromQL. FlowSentry needs an analyst-facing artifact that shows predictions, explanations, flagged transactions, and model behavior without requiring a metrics backend. Streamlit is sharper here: it is Python-native, demoable in one command, and easier to read as a portfolio product surface.
+Current artifact dataset size: **46,564 rows**.
 
-## Reproduce in one command
-
-Run the full stack:
-
-```bash
-docker-compose up
-```
-
-Run the main workflows directly:
-
-```bash
-flowsentry train
-flowsentry serve
-streamlit run dashboard/app.py
-pytest
-```
-
-For a fast local gate, use:
-
-```bash
-flowsentry train --smoke
-```
-
-Dataset priority is automatic. FlowSentry first checks `data/raw/elliptic/` for `txs_features.csv`, `txs_edgelist.csv`, and `txs_classes.csv`; then checks `data/raw/ieee-cis/` for `train_transaction.csv` and `train_identity.csv`; then generates a self-contained PaySim-compatible stream when neither external dataset is present.
-
-## Key results
-
-These values come from the current artifacts in `artifacts/metrics.json` and `artifacts/operational_metrics.json`.
+### Key metrics
 
 | Metric | Value |
 |---|---:|
-| PR-AUC, XGB branch | 0.8667 |
-| PR-AUC, TGN branch | 0.1655 |
-| PR-AUC, ensemble | 0.8056 |
-| F1@precision=0.9 | 0.0000 |
-| Explanation fidelity confidence drop | 0.2153 +/- 0.0855 |
-| p50 inference latency | 75.9 ms |
-| p95 inference latency | 2824.9 ms |
-| p99 inference latency | 4563.6 ms |
+| PR-AUC, XGBoost branch | 0.2040 |
+| PR-AUC, TGN branch | 0.0587 |
+| PR-AUC, ensemble | 0.1566 |
+| F1 at precision=0.9 | 0.0000 |
+| Explanation fidelity confidence drop | 0.1360 +/- 0.0923 |
+| p50 inference latency | 47.9 ms |
+| p95 inference latency | 938.1 ms |
+| p99 inference latency | 1509.0 ms |
 
-The strict validation threshold targets 90% precision. In the saved smoke artifact, that threshold produces zero F1 because the tiny test slice has very few positives above the operating cutoff; the PR-AUC values remain the more stable ranking metric for this run.
+The saved threshold is intentionally strict because it targets high precision. On the current artifact, F1 is 0.0000 at that threshold, so PR-AUC and precision-at-k are the more useful ranking indicators.
 
-## Ablation table
+### Ablation
 
-| Model | PR-AUC | F1 | precision@500 |
-|---|---:|---:|---:|
-| GNN-only | 0.1655 | 0.0000 | 0.0065 |
-| XGBoost-only | 0.8667 | 0.0000 | 0.0065 |
-| Ensemble | 0.8056 | 0.0000 | 0.0065 |
+| Model | PR-AUC | F1 | precision@100 | precision@500 |
+|---|---:|---:|---:|---:|
+| GNN-only | 0.0587 | 0.0000 | 0.0000 | 0.0000 |
+| XGBoost-only | 0.2040 | 0.0000 | 0.3500 | 0.1840 |
+| Ensemble | 0.1566 | 0.0000 | 0.0200 | 0.2260 |
 
-## Temporal degradation
+### Temporal degradation
 
-The temporal degradation artifact tracks three deployment strategies across test timesteps: a static model, a drift-triggered retrain, and a fixed-schedule retrain. The intended operational finding is that the static model degrades as fraud behavior shifts, drift-triggered retraining recovers fastest because it responds when the embedding or feature distribution moves, and schedule-based retraining sits in the middle because it eventually refreshes but can wait too long after the first drift signal. Open `notebooks/03_evaluation_curves.ipynb` to reproduce the chart from `artifacts/temporal_degradation.csv`.
+FlowSentry writes a temporal degradation curve to `artifacts/temporal_degradation.csv`. It compares three deployment strategies:
 
-## Repository map
+- Static model: keeps the same model and can degrade as fraud patterns shift.
+- Drift-triggered retrain: retrains after embedding or feature drift and usually responds fastest.
+- Fixed-schedule retrain: refreshes on a calendar schedule, which is simpler but may react late.
 
-- `src/flowsentry/ingestion`: dataset router, Elliptic++ loader, IEEE-CIS graph builder, PaySim fallback, and leakage-safe feature engineering
-- `src/flowsentry/models`: Temporal Graph Network, XGBoost branch, and fusion MLP
-- `src/flowsentry/explainability`: SubgraphX-style graph explanations and tabular SHAP support
-- `src/flowsentry/drift`: MMD embedding drift and feature drift checks
-- `src/flowsentry/orchestration`: Prefect ingestion, drift detection, conditional retraining, and promotion gate
-- `src/flowsentry/serving` and `dashboard`: FastAPI risk scoring and Streamlit analyst dashboard
-- `tests`, `notebooks`, `dvc.yaml`, `Dockerfile`, and `docker-compose.yml`: reproducibility, verification, and local operations
+Open `notebooks/03_evaluation_curves.ipynb` to reproduce the chart.
+
+## Quickstart
+
+Run commands from the project root:
+
+```powershell
+cd C:\Users\Tanis\Documents\FlowSentry
+.\.venv\Scripts\Activate.ps1
+```
+
+Run tests:
+
+```powershell
+python -m pytest --cov=src tests/ -v
+```
+
+Train a fast smoke model:
+
+```powershell
+flowsentry train --smoke
+```
+
+Train normally:
+
+```powershell
+flowsentry train
+```
+
+Start the FastAPI service:
+
+```powershell
+flowsentry serve
+```
+
+Then open:
+
+```text
+http://localhost:8000/docs
+```
+
+Start the Streamlit dashboard in a second terminal:
+
+```powershell
+streamlit run dashboard/app.py
+```
+
+Then open:
+
+```text
+http://localhost:8501
+```
+
+Full local stack:
+
+```powershell
+docker-compose up
+```
+
+## Dataset priority
+
+FlowSentry automatically chooses the best available dataset. It does not mix all datasets in one run; it selects the first complete source in this order:
+
+1. Elliptic++ from `data/raw/elliptic/`
+   - `txs_features.csv`
+   - `txs_edgelist.csv`
+   - `txs_classes.csv`
+2. IEEE-CIS from `data/raw/ieee-cis/`
+   - `train_transaction.csv`
+   - `train_identity.csv`
+3. Generated PaySim-compatible fallback
+   - used when neither real dataset is available
+
+Check the selected dataset:
+
+```powershell
+python -c "from flowsentry.ingestion.router import select_dataset; d=select_dataset('data/raw', smoke=True); print(d.source); print(d.reason)"
+```
+
+## Analyst dashboard
+
+The Streamlit dashboard has four main views:
+
+- Live Feed: flagged transactions and risk scores.
+- Drift Monitor: distribution shift checks over time.
+- Model Performance: PR-AUC, ablations, latency, and degradation curves.
+- Analyst Feedback: lets an analyst mark a flagged transaction as a true positive or false positive.
+
+Example feedback IDs from the current flagged artifact include:
+
+```text
+155676366  true positive
+196089283  false positive
+70795614   false positive
+```
+
+## Repository layout
+
+```text
+src/flowsentry/
+  ingestion/        Dataset router, Elliptic++ loader, IEEE-CIS graph builder,
+                    PaySim fallback, leakage-safe feature engineering
+  models/           Temporal Graph Network, XGBoost branch, fusion MLP
+  explainability/   SubgraphX graph explanations, tabular SHAP
+  drift/            MMD embedding drift and feature drift checks
+  orchestration/    Prefect ingestion, drift detection, conditional retraining
+  serving/          FastAPI risk-scoring endpoint
+
+dashboard/          Streamlit analyst dashboard
+notebooks/          EDA, graph construction, and evaluation notebooks
+tests/              Regression and integration tests
+dvc.yaml            Data and artifact pipeline
+Dockerfile          Container image definition
+docker-compose.yml  Full local stack
+```
+
+## Validation split
+
+FlowSentry prevents temporal leakage by splitting on time, never by random shuffling:
+
+| Split | Timesteps |
+|---|---|
+| Train | 1-30 |
+| Validation | 31-40 |
+| Test | 41-49 |
+
+That means the model is always evaluated on future transactions relative to its training window.
+
+## Author
+
+Tanishq Sharma -- B.Tech Electronics & Communication Engineering, IIIT Kota
+
+## License
+
+Developed for academic and research purposes. Free to modify and extend for educational use.

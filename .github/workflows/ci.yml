@@ -1,0 +1,20 @@
+name: FlowSentry CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest --cov=flowsentry --cov-report=term-missing
+      - name: Leakage-safe schema validation
+        run: python -c "from flowsentry.ingestion.paysim import generate_paysim_stream; from flowsentry.training.train import prepare_transactions; prepare_transactions(generate_paysim_stream(1000))"
+      - name: Two-epoch 5 percent smoke train
+        run: flowsentry train --smoke
+      - name: Enforce smoke PR-AUC
+        run: python -c "import json; m=json.load(open('artifacts/metrics.json')); assert m['ablation']['fusion']['pr_auc'] > 0.5, m"
+

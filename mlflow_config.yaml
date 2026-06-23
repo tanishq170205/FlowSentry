@@ -1,0 +1,13 @@
+tracking_uri: mlruns
+experiment_name: flowsentry
+registered_models:
+  tgn: FlowSentryTGN
+  xgboost: FlowSentryXGBoost
+  fusion: FlowSentryFusion
+promotion:
+  source_stage: Staging
+  target_stage: Production
+  gates:
+    minimum_pr_auc: 0.50
+    require_shadow_improvement: true
+
